@@ -1,0 +1,157 @@
+name: Build Nex OS image
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Тег релиза в этом репозитории, где лежит GSI (zip от Google или system.img)'
+        default: 'gsi'
+      mode:
+        description: 'full = NexSetup вместо Provision (первая загрузка), safe = только бренд и приложение'
+        type: choice
+        default: full
+        options: [full, safe]
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build NexSetup APK
+        run: gradle :app:assembleDebug --no-daemon ${{ inputs.mode == 'full' && '-Phome' || '' }}
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y android-sdk-libsparse-utils e2fsprogs attr imagemagick zip unzip file
+
+      - name: Download GSI from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work && cd work
+          gh release download "${{ inputs.release_tag }}" --repo "$GITHUB_REPOSITORY" --pattern '*'
+          for z in *.zip; do
+            if [ -f "$z" ]; then unzip -o "$z" && rm "$z"; fi
+          done
+          ls -lh
+          SRC=$(find . -name 'system.img' | head -n1)
+          if [ -z "$SRC" ]; then echo "system.img не найден в релизе"; exit 1; fi
+          mv "$SRC" in.img
+
+      - name: Prepare ext4 image
+        working-directory: work
+        run: |
+          SPARSE=0
+          if file in.img | grep -qi 'Android sparse'; then
+            simg2img in.img raw.img && rm in.img
+            SPARSE=1
+          else
+            mv in.img raw.img
+          fi
+          echo "SPARSE=$SPARSE" >> "$GITHUB_ENV"
+          file raw.img
+          if ! file raw.img | grep -qi 'ext[234]'; then
+            echo "Образ не ext4 (возможно erofs). Пока не поддерживается, скинь вывод 'file raw.img'."
+            exit 1
+          fi
+          e2fsck -fy raw.img || true
+          truncate -s +1G raw.img
+          e2fsck -fy raw.img || true
+          resize2fs raw.img || { e2fsck -fy -E unshare_blocks raw.img || true; resize2fs raw.img; }
+          e2fsck -fy -E unshare_blocks raw.img || true
+          mkdir mnt
+          sudo mount -o loop,rw raw.img mnt
+          df -h mnt
+
+      - name: Modify system (brand, bootanimation, NexSetup)
+        working-directory: work
+        run: |
+          if [ -d mnt/system/priv-app ]; then S=mnt/system; else S=mnt; fi
+          echo "System root: $S"
+          label() { for p in "$@"; do sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 "$p"; done; }
+          APK="$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ "${{ inputs.mode }}" = "full" ]; then
+            # убрать AOSP Provision, поставить NexSetup как priv-app
+            sudo find mnt -maxdepth 6 -type d -name Provision -exec rm -rf {} + || true
+            D="$S/priv-app/NexSetup"
+            sudo install -d -m 755 "$D"
+            sudo install -m 644 "$APK" "$D/NexSetup.apk"
+            label "$D" "$D/NexSetup.apk"
+
+            X="$S/etc/permissions/privapp-permissions-os.nex.setup.xml"
+            sudo tee "$X" > /dev/null <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <permissions>
+              <privapp-permissions package="os.nex.setup">
+                  <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
+                  <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE"/>
+              </privapp-permissions>
+          </permissions>
+          XML
+            sudo chmod 644 "$X"
+            label "$X"
+          else
+            D="$S/app/NexSetup"
+            sudo install -d -m 755 "$D"
+            sudo install -m 644 "$APK" "$D/NexSetup.apk"
+            label "$D" "$D/NexSetup.apk"
+          fi
+
+          # Бренд
+          sudo sed -i 's/^ro.build.display.id=.*/ro.build.display.id=NexOS 0.1/' "$S/build.prop"
+          grep -n 'display.id' "$S/build.prop" || true
+
+          # Bootanimation
+          mkdir -p ba/part0
+          convert -size 720x1280 xc:black -gravity center -fill '#3DDC84' -pointsize 120 -annotate +0+0 'Nex OS' ba/part0/00000.png
+          printf '720 1280 1\np 1 0 part0\n' > ba/desc.txt
+          (cd ba && zip -0qr ../bootanimation.zip desc.txt part0)
+          sudo install -D -m 644 bootanimation.zip "$S/media/bootanimation.zip"
+          label "$S/media/bootanimation.zip"
+
+      - name: Finalize image
+        working-directory: work
+        run: |
+          sync
+          sudo umount mnt
+          e2fsck -fy raw.img || true
+          if [ "$SPARSE" = "1" ]; then
+            img2simg raw.img NexOS-system.img
+          else
+            mv raw.img NexOS-system.img
+          fi
+          ls -lh NexOS-system.img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NexOS-system-img
+          path: work/NexOS-system.img
+          compression-level: 0
+
+      - name: Try to publish as release (works if file < 2 GB)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "nexos-build-${{ github.run_number }}" work/NexOS-system.img \
+            --repo "$GITHUB_REPOSITORY" --title "Nex OS build ${{ github.run_number }}" \
+            --notes "mode=${{ inputs.mode }}" || echo "Release не создан (файл больше 2 ГБ?), бери артефакт."

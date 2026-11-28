@@ -1,0 +1,22 @@
+# Nex OS (тест 0.1)
+
+Образ Android 14 GSI + NexSetup (экран первой настройки: Обычный/Программист, список приложений).
+
+## 1. Залить файлы
+GitHub → New repository `nex-os` → загрузить все файлы (включая папку `.github`).
+
+## 2. Положить свой GSI
+Releases → Draft a new release → тег `gsi` → прикрепить zip (или system.img) Android 14 GSI ARM64 без GMS → Publish.
+(Лимит GitHub на файл в релизе: 2 ГБ.)
+
+## 3. Собрать образ
+Actions → **Build Nex OS image** → Run workflow:
+- `release_tag`: gsi
+- `mode`: `full` (NexSetup вместо Provision, запуск на первой загрузке) или `safe` (если full не грузится)
+
+Результат: артефакт `NexOS-system-img` (и релиз `nexos-build-N`, если файл < 2 ГБ).
+
+## 4. Запуск
+AndVM → Импорт ROM → `NexOS-system.img`.
+
+Если сборка упала, открой шаг с красным крестиком и скинь последние строки лога.
