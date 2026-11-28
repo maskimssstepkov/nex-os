@@ -6,6 +6,9 @@ on:
       release_tag:
         description: 'Тег релиза в этом репозитории, где лежит GSI (zip от Google или system.img)'
         default: 'gsi'
+      expect_android:
+        description: 'Ожидаемая версия Android в GSI (если не совпадёт, сборка остановится)'
+        default: '14'
       mode:
         description: 'full = NexSetup вместо Provision (первая загрузка), safe = только бренд и приложение'
         type: choice
@@ -87,6 +90,13 @@ jobs:
         run: |
           if [ -d mnt/system/priv-app ]; then S=mnt/system; else S=mnt; fi
           echo "System root: $S"
+          VER=$(grep -m1 '^ro.system.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          [ -z "$VER" ] && VER=$(grep -m1 '^ro.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          echo "Android в GSI: $VER"
+          if [ "$VER" != "${{ inputs.expect_android }}" ]; then
+            echo "ОШИБКА: в релизе gsi лежит Android $VER, а нужен ${{ inputs.expect_android }}. Загрузи правильный GSI."
+            exit 1
+          fi
           label() { for p in "$@"; do sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 "$p"; done; }
           APK="$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk"
 
@@ -121,11 +131,15 @@ jobs:
           sudo sed -i 's/^ro.build.display.id=.*/ro.build.display.id=NexOS 0.1/' "$S/build.prop"
           grep -n 'display.id' "$S/build.prop" || true
 
-          # Bootanimation
-          mkdir -p ba/part0
-          convert -size 720x1280 xc:black -gravity center -fill '#3DDC84' -pointsize 120 -annotate +0+0 'Nex OS' ba/part0/00000.png
-          printf '720 1280 1\np 1 0 part0\n' > ba/desc.txt
-          (cd ba && zip -0qr ../bootanimation.zip desc.txt part0)
+          # Bootanimation: логотип Nex OS из assets, если нет — простая текстовая
+          if [ -f "$GITHUB_WORKSPACE/assets/bootanimation.zip" ]; then
+            cp "$GITHUB_WORKSPACE/assets/bootanimation.zip" bootanimation.zip
+          else
+            mkdir -p ba/part0
+            convert -size 1080x2460 xc:black -gravity center -fill '#3DDC84' -pointsize 160 -annotate +0+0 'Nex OS' ba/part0/00000.png
+            printf '1080 2460 1\np 0 0 part0\n' > ba/desc.txt
+            (cd ba && zip -0qr ../bootanimation.zip desc.txt part0)
+          fi
           sudo install -D -m 644 bootanimation.zip "$S/media/bootanimation.zip"
           label "$S/media/bootanimation.zip"
 
