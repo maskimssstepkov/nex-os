@@ -1,11 +1,14 @@
 package os.nex.setup;
 
 import android.app.Activity;
+import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -65,6 +68,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildCatalog();
+        resetChecked(); // по умолчанию профиль «Обычный» со стандартным набором
+        applyWallpaperOnce();
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -151,6 +156,13 @@ public class MainActivity extends Activity {
             step = 2;
             render();
         }));
+        content.addView(spacer(12));
+        content.addView(secondaryButton("Пропустить (как обычный пользователь)", v -> {
+            dev = false;
+            resetChecked();
+            step = 3;
+            render();
+        }));
     }
 
     private void renderApps() {
@@ -181,6 +193,10 @@ public class MainActivity extends Activity {
     }
 
     private void renderInstall() {
+        if (checked.isEmpty()) {
+            dev = false;
+            resetChecked();
+        }
         content.setGravity(Gravity.TOP);
         content.addView(title("Установка"));
         content.addView(body("Открывай по очереди. Если ссылки нет, ставь через Aurora Store."));
@@ -232,6 +248,10 @@ public class MainActivity extends Activity {
     // ---------- Действия ----------
 
     private void finishSetup() {
+        if (checked.isEmpty()) {
+            dev = false;
+            resetChecked();
+        }
         SharedPreferences.Editor ed = getSharedPreferences("nex_setup", MODE_PRIVATE).edit();
         ed.putBoolean("done", true);
         ed.putString("profile", dev ? "developer" : "regular");
@@ -263,6 +283,23 @@ public class MainActivity extends Activity {
         } catch (SecurityException | ActivityNotFoundException ignored) {
             // обычная установка: прав нет, это нормально
         }
+    }
+
+    /** Ставит обои Nex OS (домашний экран и экран блокировки) один раз. */
+    private void applyWallpaperOnce() {
+        final SharedPreferences prefs = getSharedPreferences("nex_setup", MODE_PRIVATE);
+        if (prefs.getBoolean("wallpaper_set", false)) return;
+        new Thread(() -> {
+            try {
+                Bitmap bmp = BitmapFactory.decodeResource(getResources(), R.drawable.nex_wallpaper);
+                if (bmp == null) return;
+                WallpaperManager wm = WallpaperManager.getInstance(this);
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM | WallpaperManager.FLAG_LOCK);
+                prefs.edit().putBoolean("wallpaper_set", true).apply();
+            } catch (Exception ignored) {
+                // нет прав или не поддерживается: пропускаем
+            }
+        }).start();
     }
 
     private void openUrl(String url) {
