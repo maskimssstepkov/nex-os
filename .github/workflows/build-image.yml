@@ -60,6 +60,26 @@ jobs:
           if [ -z "$SRC" ]; then echo "system.img не найден в релизе"; exit 1; fi
           mv "$SRC" in.img
 
+      - name: Download preinstalled apps (F-Droid repo)
+        run: |
+          mkdir -p work/apps && cd work/apps
+          get() {
+            html=$(curl -fsSL "https://f-droid.org/en/packages/$1/") || { echo "WARN: нет страницы $1"; return 1; }
+            path=$(echo "$html" | grep -oE "/repo/$1_[0-9]+[A-Za-z0-9_.-]*\.apk" | head -n1)
+            if [ -z "$path" ]; then echo "WARN: нет APK для $1"; return 1; fi
+            curl -fsSL "https://f-droid.org$path" -o "$2.apk" && echo "OK $1 -> $2.apk $(du -h "$2.apk" | cut -f1) $path"
+          }
+          get org.fdroid.fdroid FDroid || true
+          get com.aurora.store AuroraStore || true
+          get com.duckduckgo.mobile.android DuckDuckGo || true
+          get org.fossify.gallery FossifyGallery || true
+          get org.fossify.calendar FossifyCalendar || true
+          get org.fossify.clock FossifyClock || true
+          get org.fossify.contacts FossifyContacts || true
+          get org.fossify.phone FossifyPhone || true
+          get org.fossify.messages FossifyMessages || true
+          ls -lh
+
       - name: Prepare ext4 image
         working-directory: work
         run: |
@@ -90,8 +110,8 @@ jobs:
         run: |
           if [ -d mnt/system/priv-app ]; then S=mnt/system; else S=mnt; fi
           echo "System root: $S"
-          VER=$(sudo grep -m1 '^ro.system.build.version.release=' "$S/build.prop" | cut -d= -f2)
-          [ -z "$VER" ] && VER=$(sudo grep -m1 '^ro.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          VER=$(grep -m1 '^ro.system.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          [ -z "$VER" ] && VER=$(grep -m1 '^ro.build.version.release=' "$S/build.prop" | cut -d= -f2)
           echo "Android в GSI: $VER"
           if [ "$VER" != "${{ inputs.expect_android }}" ]; then
             echo "ОШИБКА: в релизе gsi лежит Android $VER, а нужен ${{ inputs.expect_android }}. Загрузи правильный GSI."
@@ -115,6 +135,7 @@ jobs:
               <privapp-permissions package="os.nex.setup">
                   <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
                   <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE"/>
+                  <permission name="android.permission.INSTALL_PACKAGES"/>
               </privapp-permissions>
           </permissions>
           XML
@@ -126,6 +147,31 @@ jobs:
             sudo install -m 644 "$APK" "$D/NexSetup.apk"
             label "$D" "$D/NexSetup.apk"
           fi
+
+          # Предустановленные приложения (как системные)
+          place_app() {
+            [ -f "apps/$1.apk" ] || return 1
+            d="$S/app/$1"
+            sudo install -d -m 755 "$d"
+            sudo install -m 644 "apps/$1.apk" "$d/$1.apk"
+            label "$d" "$d/$1.apk"
+            echo "placed $1"
+          }
+          remove_aosp() {
+            for n in "$@"; do
+              sudo find "$S" -maxdepth 3 -type d -name "$n" -prune -exec rm -rf {} + 2>/dev/null || true
+            done
+          }
+          place_app FDroid || true
+          place_app AuroraStore || true
+          place_app DuckDuckGo || true
+          remove_aosp QuickSearchBox
+          if place_app FossifyGallery; then remove_aosp Gallery2; fi
+          if place_app FossifyCalendar; then remove_aosp Calendar; fi
+          if place_app FossifyClock; then remove_aosp DeskClock; fi
+          if place_app FossifyContacts; then remove_aosp Contacts; fi
+          if place_app FossifyPhone; then remove_aosp Dialer; fi
+          if place_app FossifyMessages; then remove_aosp messaging Messaging; fi
 
           # Бренд
           sudo sed -i 's/^ro.build.display.id=.*/ro.build.display.id=NexOS 0.1/' "$S/build.prop"

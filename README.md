@@ -20,3 +20,10 @@ Actions → **Build Nex OS image** → Run workflow:
 AndVM → Импорт ROM → `NexOS-system.img`.
 
 Если сборка упала, открой шаг с красным крестиком и скинь последние строки лога.
+
+## Что в образе (v0.2)
+- Предустановлены (из репозитория F-Droid во время сборки): F-Droid, Aurora Store, DuckDuckGo (браузер), Fossify Gallery/Calendar/Clock/Contacts/Phone/Messages
+- Старые AOSP-приложения (Gallery2, Calendar, DeskClock, Contacts, Dialer, Messaging) удаляются только если замена скачалась
+- Старый поиск (QuickSearchBox) удалён
+- NexSetup: галочки на одном экране, автоустановка выбранного; Play-приложения через Aurora Store
+- Обои, загрузочная анимация и иконка NexSetup из логотипа Nex OS
