@@ -110,8 +110,8 @@ jobs:
         run: |
           if [ -d mnt/system/priv-app ]; then S=mnt/system; else S=mnt; fi
           echo "System root: $S"
-          VER=$(grep -m1 '^ro.system.build.version.release=' "$S/build.prop" | cut -d= -f2)
-          [ -z "$VER" ] && VER=$(grep -m1 '^ro.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          VER=$(sudo grep -m1 '^ro.system.build.version.release=' "$S/build.prop" | cut -d= -f2)
+          [ -z "$VER" ] && VER=$(sudo grep -m1 '^ro.build.version.release=' "$S/build.prop" | cut -d= -f2)
           echo "Android в GSI: $VER"
           if [ "$VER" != "${{ inputs.expect_android }}" ]; then
             echo "ОШИБКА: в релизе gsi лежит Android $VER, а нужен ${{ inputs.expect_android }}. Загрузи правильный GSI."
