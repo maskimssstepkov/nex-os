@@ -78,6 +78,7 @@ jobs:
           get org.fossify.contacts FossifyContacts || true
           get org.fossify.phone FossifyPhone || true
           get org.fossify.messages FossifyMessages || true
+          get org.fossify.camera FossifyCamera || true
           ls -lh
 
       - name: Prepare ext4 image
@@ -172,10 +173,11 @@ jobs:
           if place_app FossifyContacts; then remove_aosp Contacts; fi
           if place_app FossifyPhone; then remove_aosp Dialer; fi
           if place_app FossifyMessages; then remove_aosp messaging Messaging; fi
+          if place_app FossifyCamera; then remove_aosp Camera2 Camera; fi
 
           # Бренд
           sudo sed -i 's/^ro.build.display.id=.*/ro.build.display.id=NexOS 0.1/' "$S/build.prop"
-          grep -n 'display.id' "$S/build.prop" || true
+          sudo grep -n 'display.id' "$S/build.prop" || true
 
           # Bootanimation: логотип Nex OS из assets, если нет — простая текстовая
           if [ -f "$GITHUB_WORKSPACE/assets/bootanimation.zip" ]; then

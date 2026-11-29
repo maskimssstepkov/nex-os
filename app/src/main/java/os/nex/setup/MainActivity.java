@@ -1,7 +1,6 @@
 package os.nex.setup;
 
 import android.app.Activity;
-import android.app.PendingIntent;
 import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -10,7 +9,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -32,23 +30,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
@@ -59,82 +45,58 @@ public class MainActivity extends Activity {
     private static final int MUTED = Color.parseColor("#A7B0C8");
     private static final int CARD = Color.parseColor("#22FFFFFF");
     private static final int GREEN = Color.parseColor("#3DDC84");
+    private static final int RED = Color.parseColor("#FF6B6B");
 
-    private static final String ACTION_RESULT = "os.nex.setup.INSTALL_RESULT";
-
-    /** Одно приложение в списке. */
-    private static class AppItem {
-        final String id;
-        final String name;
-        final String note;
-        final String direct;   // прямая ссылка на APK или null
-        final String fdroid;   // пакет на f-droid.org или null
-        final String play;     // пакет для Aurora Store (запасной путь) или null
-        final boolean devOnly;
-        final boolean defaultOn;
-
-        AppItem(String id, String name, String note, String direct, String fdroid,
-                String play, boolean devOnly, boolean defaultOn) {
-            this.id = id;
-            this.name = name;
-            this.note = note;
-            this.direct = direct;
-            this.fdroid = fdroid;
-            this.play = play;
-            this.devOnly = devOnly;
-            this.defaultOn = defaultOn;
-        }
-    }
-
-    private final List<AppItem> catalog = new ArrayList<>();
     private final Map<String, Boolean> checked = new LinkedHashMap<>();
     private final Map<String, TextView> statusViews = new HashMap<>();
 
     private int step = 0;
     private boolean dev = false;
-    private volatile boolean installing = false;
+    private boolean installFinished = false;
+    private boolean receiverRegistered = false;
+    private Button backgroundButton;
 
     private LinearLayout content;
 
-    // результат установки пакета
-    private volatile CountDownLatch resultLatch;
-    private volatile int lastStatus = -999;
-
-    private final BroadcastReceiver installReceiver = new BroadcastReceiver() {
+    /** Статусы установки из фонового сервиса. */
+    private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
-        public void onReceive(Context context, Intent intent) {
-            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent confirm = (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) {
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(confirm);
-                    } catch (Exception ignored) {
-                        // не смогли показать подтверждение
-                    }
-                }
+        public void onReceive(Context context, Intent i) {
+            if (i.getBooleanExtra("finished", false)) {
+                String[] aurora = i.getStringArrayExtra("aurora");
+                showInstallFinished(aurora == null ? new String[0] : aurora);
                 return;
             }
-            lastStatus = status;
-            CountDownLatch l = resultLatch;
-            if (l != null) l.countDown();
+            TextView tv = statusViews.get(i.getStringExtra("id"));
+            if (tv == null) return;
+            tv.setText(i.getStringExtra("text"));
+            String kind = i.getStringExtra("kind");
+            tv.setTextColor("ok".equals(kind) ? GREEN : "err".equals(kind) ? RED : MUTED);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        buildCatalog();
+
+        // Настройка выполняется один раз на устройстве
+        SharedPreferences prefs = getSharedPreferences("nex_setup", MODE_PRIVATE);
+        if (prefs.getBoolean("done", false)) {
+            Toast.makeText(this, "Настройка Nex OS уже выполнена", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+
         resetChecked();
         applyWallpaperOnce();
 
-        IntentFilter filter = new IntentFilter(ACTION_RESULT);
+        IntentFilter filter = new IntentFilter(InstallService.ACTION_STATUS);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(installReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(installReceiver, filter);
+            registerReceiver(statusReceiver, filter);
         }
+        receiverRegistered = true;
 
         getWindow().setStatusBarColor(BG1);
         getWindow().setNavigationBarColor(BG2);
@@ -157,38 +119,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try {
-            unregisterReceiver(installReceiver);
-        } catch (Exception ignored) {
-            // уже снят
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(statusReceiver);
+            } catch (Exception ignored) {
+                // уже снят
+            }
         }
         super.onDestroy();
     }
 
-    private void buildCatalog() {
-        // Для всех профилей. F-Droid и Aurora Store уже стоят в системе.
-        catalog.add(new AppItem("happ", "Incy Happ", "Через Aurora Store",
-                null, null, "com.happproxy", false, true));
-        catalog.add(new AppItem("telegram", "Telegram", "Официальный APK",
-                "https://telegram.org/dl/android/apk", null, "org.telegram.messenger", false, true));
-        catalog.add(new AppItem("tiktok", "TikTok", "Через Aurora Store",
-                null, null, "com.zhiliaoapp.musically", false, true));
-        catalog.add(new AppItem("claude", "Claude", "Через Aurora Store",
-                null, null, "com.anthropic.claude", false, true));
-        catalog.add(new AppItem("chatgpt", "ChatGPT", "Через Aurora Store",
-                null, null, "com.openai.chatgpt", false, true));
-        // Только программист
-        catalog.add(new AppItem("termux", "Termux", "Терминал, из F-Droid",
-                null, "com.termux", "com.termux", true, true));
-        catalog.add(new AppItem("acode", "Acode", "Редактор кода",
-                null, "com.foxdebug.acode", "com.foxdebug.acode", true, true));
-        catalog.add(new AppItem("shizuku", "Shizuku", "ADB-права для приложений",
-                null, "moe.shizuku.privileged.api", "moe.shizuku.privileged.api", true, true));
-    }
-
     private void resetChecked() {
         checked.clear();
-        for (AppItem a : catalog) {
+        for (Apps.Item a : Apps.all()) {
             if (a.devOnly && !dev) continue;
             checked.put(a.id, a.defaultOn);
         }
@@ -199,6 +142,7 @@ public class MainActivity extends Activity {
     private void render() {
         content.removeAllViews();
         statusViews.clear();
+        backgroundButton = null;
         switch (step) {
             case 0: renderWelcome(); break;
             case 1: renderProfile(); break;
@@ -253,7 +197,7 @@ public class MainActivity extends Activity {
         content.addView(body("Отметь, что поставить. F-Droid, Aurora Store и браузер уже в системе."));
         content.addView(spacer(16));
 
-        for (final AppItem a : catalog) {
+        for (final Apps.Item a : Apps.all()) {
             if (a.devOnly && !dev) continue;
 
             LinearLayout card = new LinearLayout(this);
@@ -278,26 +222,46 @@ public class MainActivity extends Activity {
 
         content.addView(spacer(14));
         content.addView(primaryButton("Установить выбранное", v -> startInstall()));
+        content.addView(secondaryButton("Установить всё", v -> {
+            for (String id : new ArrayList<>(checked.keySet())) checked.put(id, true);
+            startInstall();
+        }));
+        content.addView(secondaryButton("Пропустить установку", v -> finishSetup()));
     }
 
     private void startInstall() {
+        List<String> ids = new ArrayList<>();
+        for (Apps.Item a : Apps.all()) {
+            if (a.devOnly && !dev) continue;
+            if (Boolean.TRUE.equals(checked.get(a.id))) ids.add(a.id);
+        }
+        if (ids.isEmpty()) {
+            finishSetup();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        }
+        installFinished = false;
         step = 3;
         render();
-        installing = true;
-        new Thread(this::runInstall).start();
+        Intent svc = new Intent(this, InstallService.class)
+                .putExtra(InstallService.EXTRA_IDS, ids.toArray(new String[0]));
+        startForegroundService(svc);
     }
 
     private void renderInstall() {
         content.setGravity(Gravity.TOP);
         content.addView(title("Установка"));
-        content.addView(body("Ставлю выбранные приложения. Если появится запрос системы, подтверди."));
+        content.addView(body("Приложения ставятся в фоне. Можешь не ждать: жми «Продолжить», "
+                + "установка дойдёт до конца сама, прогресс виден в шторке."));
         content.addView(spacer(16));
 
-        boolean any = false;
-        for (AppItem a : catalog) {
+        for (Apps.Item a : Apps.all()) {
             if (a.devOnly && !dev) continue;
             if (!Boolean.TRUE.equals(checked.get(a.id))) continue;
-            any = true;
 
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.HORIZONTAL);
@@ -324,59 +288,26 @@ public class MainActivity extends Activity {
             lp.bottomMargin = dp(10);
             content.addView(card, lp);
         }
-        if (!any) {
-            content.addView(body("Ничего не выбрано, всё готово."));
-        }
+
+        content.addView(spacer(10));
+        backgroundButton = primaryButton("Продолжить", v -> finishSetup());
+        content.addView(backgroundButton);
     }
 
-    // ---------- Установка ----------
+    private void showInstallFinished(String[] auroraIds) {
+        if (installFinished || step != 3 || content == null) return;
+        installFinished = true;
 
-    private void runInstall() {
-        final List<AppItem> viaAurora = new ArrayList<>();
-
-        for (AppItem a : new ArrayList<>(catalog)) {
-            if (a.devOnly && !dev) continue;
-            if (!Boolean.TRUE.equals(checked.get(a.id))) continue;
-
-            try {
-                String url = a.direct;
-                if (url == null && a.fdroid != null) {
-                    setStatus(a.id, "Ищу в F-Droid…", MUTED);
-                    url = resolveFdroid(a.fdroid);
-                }
-                if (url == null) {
-                    if (a.play != null) viaAurora.add(a);
-                    setStatus(a.id, "Через Aurora Store", MUTED);
-                    continue;
-                }
-                setStatus(a.id, "Скачиваю…", MUTED);
-                File apk = download(url, a.id + ".apk");
-                setStatus(a.id, "Устанавливаю…", MUTED);
-                boolean ok = installApk(apk);
-                //noinspection ResultOfMethodCallIgnored
-                apk.delete();
-                if (ok) {
-                    setStatus(a.id, "Готово", GREEN);
-                } else {
-                    setStatus(a.id, "Не удалось", Color.parseColor("#FF6B6B"));
-                    if (a.play != null) viaAurora.add(a);
-                }
-            } catch (Exception e) {
-                setStatus(a.id, "Ошибка", Color.parseColor("#FF6B6B"));
-                if (a.play != null) viaAurora.add(a);
-            }
+        if (backgroundButton != null) {
+            content.removeView(backgroundButton);
+            backgroundButton = null;
         }
-
-        installing = false;
-        runOnUiThread(() -> showInstallFinished(viaAurora));
-    }
-
-    private void showInstallFinished(List<AppItem> viaAurora) {
-        if (!viaAurora.isEmpty()) {
+        if (auroraIds.length > 0) {
             content.addView(spacer(8));
             content.addView(body("Эти приложения ставятся через Aurora Store, нажми Установить на каждом:"));
-            content.addView(spacer(8));
-            for (final AppItem a : viaAurora) {
+            for (String id : auroraIds) {
+                final Apps.Item a = Apps.byId(id);
+                if (a == null || a.play == null) continue;
                 content.addView(secondaryButton(a.name + " в Aurora Store",
                         v -> openMarket(a.play)));
             }
@@ -393,85 +324,6 @@ public class MainActivity extends Activity {
         content.addView(primaryButton("Готово", v -> finishSetup()));
     }
 
-    private void setStatus(final String id, final String text, final int color) {
-        runOnUiThread(() -> {
-            TextView tv = statusViews.get(id);
-            if (tv != null) {
-                tv.setText(text);
-                tv.setTextColor(color);
-            }
-        });
-    }
-
-    private String httpGet(String urlStr) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-        c.setInstanceFollowRedirects(true);
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
-        try (InputStream in = c.getInputStream()) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            return bos.toString("UTF-8");
-        } finally {
-            c.disconnect();
-        }
-    }
-
-    /** Ищет ссылку на актуальный APK на странице пакета f-droid.org. */
-    private String resolveFdroid(String pkg) {
-        try {
-            String html = httpGet("https://f-droid.org/en/packages/" + pkg + "/");
-            Matcher m = Pattern.compile("/repo/" + Pattern.quote(pkg)
-                    + "_[0-9]+[A-Za-z0-9_.-]*?\\.apk").matcher(html);
-            if (m.find()) return "https://f-droid.org" + m.group();
-        } catch (Exception ignored) {
-            // нет сети или нет страницы
-        }
-        return null;
-    }
-
-    private File download(String urlStr, String name) throws Exception {
-        File out = new File(getCacheDir(), name);
-        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-        c.setInstanceFollowRedirects(true);
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(60000);
-        try (InputStream in = c.getInputStream(); OutputStream o = new FileOutputStream(out)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
-        } finally {
-            c.disconnect();
-        }
-        return out;
-    }
-
-    private boolean installApk(File apk) throws Exception {
-        PackageInstaller pi = getPackageManager().getPackageInstaller();
-        PackageInstaller.SessionParams params =
-                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        int id = pi.createSession(params);
-        resultLatch = new CountDownLatch(1);
-        lastStatus = -999;
-        try (PackageInstaller.Session s = pi.openSession(id)) {
-            try (InputStream in = new FileInputStream(apk);
-                 OutputStream out = s.openWrite("app.apk", 0, apk.length())) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                s.fsync(out);
-            }
-            Intent intent = new Intent(ACTION_RESULT).setPackage(getPackageName());
-            PendingIntent pending = PendingIntent.getBroadcast(this, id, intent,
-                    PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            s.commit(pending.getIntentSender());
-        }
-        resultLatch.await(240, TimeUnit.SECONDS);
-        return lastStatus == PackageInstaller.STATUS_SUCCESS;
-    }
-
     // ---------- Завершение ----------
 
     private void finishSetup() {
@@ -483,6 +335,7 @@ public class MainActivity extends Activity {
         }
         ed.apply();
         completeProvisioning();
+        disableSelfForever();
         Toast.makeText(this, "Настройка Nex OS завершена", Toast.LENGTH_LONG).show();
         finish();
     }
@@ -495,6 +348,10 @@ public class MainActivity extends Activity {
         try {
             Settings.Global.putInt(getContentResolver(), Settings.Global.DEVICE_PROVISIONED, 1);
             Settings.Secure.putInt(getContentResolver(), "user_setup_complete", 1);
+        } catch (SecurityException ignored) {
+            // обычная установка: прав нет, это нормально
+        }
+        try {
             getPackageManager().setComponentEnabledSetting(
                     new ComponentName(this, "os.nex.setup.SetupHome"),
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
@@ -504,7 +361,19 @@ public class MainActivity extends Activity {
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(home);
         } catch (SecurityException | ActivityNotFoundException ignored) {
-            // обычная установка: прав нет, это нормально
+            // нет прав: пропускаем
+        }
+    }
+
+    /** Отключает вход в приложение: после настройки его больше нельзя открыть. */
+    private void disableSelfForever() {
+        try {
+            getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(this, MainActivity.class),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+        } catch (SecurityException ignored) {
+            // нет прав: защита по флагу done в onCreate
         }
     }
 
@@ -543,9 +412,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (installing) return;
+        if (step == 3) return;
         if (step > 0) {
-            step = step == 3 ? 2 : step - 1;
+            step--;
             render();
         } else {
             super.onBackPressed();
